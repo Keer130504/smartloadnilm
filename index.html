@@ -1,0 +1,456 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+
+<title>SmartLoad AI</title>
+
+<script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600&display=swap" rel="stylesheet">
+
+<style>
+
+body{
+margin:0;
+background:#020617;
+color:#dae2fd;
+font-family:'Inter'
+}
+
+.app{
+display:flex;
+height:100vh
+}
+
+.side{
+width:240px;
+background:#0b1326;
+padding:20px;
+position:relative
+}
+
+.stage{
+flex:1;
+padding:20px
+}
+
+.card{
+background:#111827;
+padding:15px;
+border-radius:10px;
+margin:10px
+}
+
+.grid{
+display:grid;
+grid-template-columns:repeat(4,1fr);
+gap:10px
+}
+
+button{
+padding:8px 12px;
+background:#4ade80;
+border:none;
+border-radius:8px;
+cursor:pointer;
+margin-top:6px
+}
+
+.green{
+border:2px solid #4ade80
+}
+
+.red{
+border:2px solid #ef4444
+}
+
+</style>
+</head>
+
+
+<body>
+
+<!-- LOGIN PAGE -->
+
+<div id="loginPage"
+style="height:100vh;display:flex;justify-content:center;align-items:center">
+
+<div style="background:#0b1326;padding:30px;border-radius:12px;width:300px">
+
+<h2>SMARTLOAD LOGIN</h2>
+
+<input id="email"
+placeholder="Email"
+style="width:100%;padding:10px;margin:10px 0">
+
+<input id="pass"
+type="password"
+placeholder="Password"
+style="width:100%;padding:10px;margin:10px 0">
+
+<button onclick="login()"
+style="width:100%;padding:10px;background:#4ade80">
+
+Login
+
+</button>
+
+</div>
+
+</div>
+
+
+<!-- DASHBOARD -->
+
+<div class="app" id="dashboard" style="display:none">
+
+<div class="side">
+
+<h2>⚡ SmartLoad</h2>
+
+<button onclick="showSection('dash')">Dashboard</button>
+<br><br>
+
+<button onclick="showSection('bill')">Billing</button>
+<br><br>
+
+<button onclick="showSection('report')">Reports</button>
+<br><br>
+
+<button onclick="connectSerial()">🔌 Connect ESP32</button>
+
+<br><br>
+
+<!-- Sidebar controls -->
+<button onclick="masterOn()">🔌 RESTORE MAINS</button>
+<button onclick="deviceOn()">✅ SELECTIVE ON</button>
+
+</div>
+
+
+<div class="stage">
+
+<div id="dash">
+
+<h2>Dashboard</h2>
+
+<div class="grid">
+
+<div class="card">
+Voltage:
+<span id="voltage">0</span> V
+</div>
+
+<!-- ✅ ADDED CURRENT -->
+<div class="card">
+Current:
+<span id="current">0</span> A
+</div>
+
+<div class="card">
+Power:
+<span id="power">0</span> W
+</div>
+
+<div class="card">
+Units:
+<span id="units">0</span>
+</div>
+
+<div class="card">
+Bill:
+₹<span id="bill">0</span>
+</div>
+
+</div>
+
+
+<h3>Appliances</h3>
+
+<div class="grid">
+
+<div class="card" id="dryer">💨 Dryer</div>
+
+<div class="card" id="straightener">💇‍♀️ Straightener</div>
+
+<div class="card" id="charger">🔋 Charger</div>
+
+<div class="card" id="iron">👕 Iron</div>
+
+</div>
+
+
+<h3 style="margin-top:30px">Live Graph</h3>
+
+<div>
+
+<div class="card">
+
+<canvas id="multiChart"></canvas>
+
+</div>
+
+</div>
+
+</div>
+
+</div>
+
+</div>
+
+
+<!-- OVERLOAD POPUP -->
+
+<div id="overloadPopup" style="
+display:none;
+position:fixed;
+top:0;
+left:0;
+width:100%;
+height:100%;
+background:rgba(0,0,0,0.85);
+justify-content:center;
+align-items:center;
+z-index:9999;
+">
+
+<div style="
+background:#0b1326;
+padding:30px;
+border-radius:12px;
+text-align:center;
+width:320px;
+">
+
+<h2 style="color:#ef4444">⚠ OVERLOAD DETECTED</h2>
+
+<p>Current exceeded 15A</p>
+
+<button onclick="handleMasterOff()">⚠ MASTER SHUTDOWN</button>
+<br><br>
+
+<button onclick="handleSelectiveOff()">⛔ SELECTIVE OFF</button>
+
+</div>
+</div>
+
+
+
+<script>
+
+// SERIAL GLOBALS
+let port;
+let reader;
+let writer;
+
+
+// CHART
+const multiChart = new Chart(
+document.getElementById('multiChart'),
+{
+type:'line',
+data:{
+labels:[],
+datasets:[
+{label:'Iron',data:[],borderColor:'red'},
+{label:'Dryer',data:[],borderColor:'blue'},
+{label:'Straightener',data:[],borderColor:'yellow'},
+{label:'Charger',data:[],borderColor:'green'}
+]
+}
+}
+);
+
+
+// APPLIANCE DETECTION (UNCHANGED)
+function updatePriorityUI(current){
+
+const sig={
+iron:9.3,
+dryer:4.9,
+straightener:1.9,
+charger:1.3
+};
+
+const devices=["iron","dryer","straightener","charger"];
+
+const elements={
+iron:document.getElementById("iron"),
+dryer:document.getElementById("dryer"),
+straightener:document.getElementById("straightener"),
+charger:document.getElementById("charger")
+};
+
+const container=document.querySelectorAll(".grid")[1];
+
+let bestSet=[];
+let bestError=Infinity;
+
+for(let mask=1;mask<(1<<devices.length);mask++){
+
+let sum=0;
+let set=[];
+
+for(let i=0;i<devices.length;i++){
+
+if(mask&(1<<i)){
+sum+=sig[devices[i]];
+set.push(devices[i]);
+}
+
+}
+
+let error=Math.abs(current-sum);
+
+if(error<bestError){
+bestError=error;
+bestSet=set;
+}
+
+}
+
+let detected=bestError<1.2?bestSet:[];
+
+detected.sort((a,b)=>sig[b]-sig[a]);
+
+devices.forEach(d=>{
+elements[d].classList.remove("green","red");
+elements[d].classList.add("red");
+});
+
+detected.forEach(d=>{
+container.appendChild(elements[d]);
+});
+
+devices.forEach(d=>{
+if(!detected.includes(d)){
+container.appendChild(elements[d]);
+}
+});
+
+detected.forEach(d=>{
+elements[d].classList.remove("red");
+elements[d].classList.add("green");
+});
+
+return detected;
+}
+
+
+// CONNECT SERIAL
+async function connectSerial(){
+port=await navigator.serial.requestPort();
+await port.open({baudRate:115200});
+reader=port.readable.getReader();
+writer=port.writable.getWriter();
+readLoop();
+}
+
+
+// SERIAL LOOP
+async function readLoop(){
+
+const decoder=new TextDecoder();
+
+while(true){
+
+const {value}=await reader.read();
+
+if(value){
+
+let text=decoder.decode(value).trim();
+let parts=text.split(",");
+
+if(parts.length===3){
+
+let voltage=parseFloat(parts[0]);
+let current=parseFloat(parts[1]);
+
+// ✅ UPDATE CURRENT DISPLAY
+document.getElementById("current").innerText=current.toFixed(2);
+
+// OVERLOAD
+if(current>15){
+document.getElementById("overloadPopup").style.display="flex";
+}
+
+let power=voltage*current;
+let units=(power/1000).toFixed(2);
+let bill=units*5;
+
+document.getElementById("voltage").innerText=voltage.toFixed(2);
+document.getElementById("power").innerText=power.toFixed(0);
+document.getElementById("units").innerText=units;
+document.getElementById("bill").innerText=bill.toFixed(2);
+
+let detected=updatePriorityUI(current);
+
+multiChart.data.labels.push('');
+
+multiChart.data.datasets[0].data.push(detected.includes("iron")?current:null);
+multiChart.data.datasets[1].data.push(detected.includes("dryer")?current:null);
+multiChart.data.datasets[2].data.push(detected.includes("straightener")?current:null);
+multiChart.data.datasets[3].data.push(detected.includes("charger")?current:null);
+
+multiChart.update();
+
+}
+
+}
+
+}
+
+}
+
+
+// POPUP HANDLERS
+function handleMasterOff(){
+document.getElementById("overloadPopup").style.display="none";
+masterOff();
+}
+
+function handleSelectiveOff(){
+document.getElementById("overloadPopup").style.display="none";
+deviceOff();
+}
+
+
+// RELAY COMMANDS
+async function masterOff(){
+await writer.write(new TextEncoder().encode("MASTER_OFF\n"));
+}
+
+async function masterOn(){
+await writer.write(new TextEncoder().encode("MASTER_ON\n"));
+}
+
+async function deviceOff(){
+await writer.write(new TextEncoder().encode("DEVICE_OFF\n"));
+}
+
+async function deviceOn(){
+await writer.write(new TextEncoder().encode("DEVICE_ON\n"));
+}
+
+
+// LOGIN
+function login(){
+document.getElementById('loginPage').style.display='none';
+document.getElementById('dashboard').style.display='flex';
+}
+
+
+// NAV
+function showSection(sec){
+document.getElementById('dash').style.display='none';
+if(sec==='dash')
+document.getElementById('dash').style.display='block';
+}
+
+</script>
+
+</body>
+</html>
